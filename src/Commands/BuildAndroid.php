@@ -2,14 +2,18 @@
 
 namespace FirstlightUI\Tailnet\Commands;
 
+use Illuminate\Support\Facades\Http;
 use Native\Mobile\Plugins\Commands\NativePluginHookCommand;
-use Symfony\Component\Process\Process;
 
 final class BuildAndroid extends NativePluginHookCommand
 {
     protected $signature = 'nativephp:tailnet:build-android';
 
-    protected $description = 'Build the in-app Tailscale node for Android';
+    protected $description = 'Install the verified Tailnet library for Android';
+
+    private const URL = 'https://github.com/firstlightui/tailnet/releases/download/v1.0.0-beta2/libfirstlight_tailnet.so';
+
+    private const SHA256 = 'dbe3f1f18157ba7f54ce72bf6c0da136527a1983f2aa3341134a3f7350152d93';
 
     public function handle(): int
     {
@@ -17,17 +21,39 @@ final class BuildAndroid extends NativePluginHookCommand
             return self::SUCCESS;
         }
 
-        if (! is_dir($this->buildPath().'/app/src/main') || ! is_file($this->pluginPath().'/bin/build-android')) {
-            $this->error('Run this hook through NativePHP with the Android project and Tailnet source paths.');
+        $main = $this->buildPath().'/app/src/main';
+        if ($this->buildPath() === '' || ! is_dir($main)) {
+            $this->error('Run this hook through NativePHP with the Android project path.');
 
             return self::FAILURE;
         }
 
-        $build = new Process(['bash', 'bin/build-android'], $this->pluginPath(), [
-            'TAILNET_ANDROID_OUT' => realpath($this->buildPath()).'/app/src/main/jniLibs',
-        ]);
-        $build->setTimeout(null);
+        $dir = $main.'/jniLibs/arm64-v8a';
+        $library = $dir.'/libfirstlight_tailnet.so';
+        if (is_file($library) && hash_file('sha256', $library) === self::SHA256) {
+            return self::SUCCESS;
+        }
 
-        return $build->run(fn ($type, $output) => $this->output->write($output));
+        $this->ensureDirectory($dir);
+        $download = tempnam($dir, 'tailnet-');
+        if ($download === false) {
+            return self::FAILURE;
+        }
+
+        try {
+            $this->info('Downloading '.self::URL);
+            $response = Http::timeout(300)->sink($download)->get(self::URL);
+            if (! $response->ok() || hash_file('sha256', $download) !== self::SHA256) {
+                $this->error('Tailnet download failed verification (HTTP '.$response->status().'). Check the release asset and its SHA-256 checksum.');
+
+                return self::FAILURE;
+            }
+
+            return rename($download, $library) ? self::SUCCESS : self::FAILURE;
+        } finally {
+            if (is_file($download)) {
+                unlink($download);
+            }
+        }
     }
 }

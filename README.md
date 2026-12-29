@@ -1,20 +1,19 @@
 # Firstlight Tailnet
 
-Tailnet lets your NativePHP Mobile app call a private API by its Tailscale address or MagicDNS name. Only requests you send through the app's authenticated SOCKS5 proxy use the node. Other apps and normal HTTP requests keep their existing routes.
+Tailnet lets your NativePHP Mobile app reach private servers by Tailscale address or MagicDNS name. Only requests you send through the app's authenticated SOCKS5 proxy use the node. Other apps and normal HTTP requests keep their existing routes.
 
 The node runs in the app process. It needs no separate Tailscale app, system VPN permission or Network Extension entitlement. Both platforms keep the node identity in app storage excluded from backups.
 
 Part of [Firstlight UI](https://firstlightui.dev/plugins). Free and MIT licensed. Requires PHP ^8.4 and `nativephp/mobile` ^4.6. The HTTP example needs cURL with SOCKS5 support.
 
-**`v1.0.0-beta1` adds Android support.** The earlier `v0.1.0` tag is iOS only. A live join and private request on a phone still need verification.
+**`v1.0.0-beta2` uses prebuilt libraries on both platforms.** You don't need Go to build your app. A live join and private request on a phone still need verification.
 
 ## Install
 
-To install the beta on either platform once the tag is available on GitHub, run these commands in your Laravel app:
+Install the beta from [Packagist](https://packagist.org/packages/firstlightui/tailnet) in your Laravel app. Pin the version so Composer selects the beta on both platforms:
 
 ```bash
-composer config repositories.tailnet vcs https://github.com/firstlightui/tailnet
-composer require firstlightui/tailnet:1.0.0-beta1
+composer require firstlightui/tailnet:1.0.0-beta2
 php artisan native:plugin:register firstlightui/tailnet
 ```
 
@@ -27,14 +26,14 @@ php artisan native:plugin:register firstlightui/tailnet
 php artisan native:plugin:validate vendor/firstlightui/tailnet
 ```
 
-Rebuild the native app after registration. A PHP-only update cannot install the bridge.
+Rebuild the native app after registration. A PHP-only update cannot install the bridge. If upgrading from beta1, check that Xcode resolves the Tailnet package at `1.0.0-beta2` or later. If the generated project still references `0.1.0`, regenerate it after saving any native customisations.
 
 | Platform | Build requirements |
 | --- | --- |
-| iOS 18.1+ | `php artisan native:run ios`. Swift Package Manager downloads the prebuilt [TailscaleKit](https://github.com/tailscale/libtailscale/tree/main/swift) binary from this repository's release. No Go toolchain or manual Xcode setup. |
+| iOS 18.1+ | `php artisan native:run ios`. Swift Package Manager downloads and verifies `TailscaleKit.xcframework.zip` for device and simulator. |
 | Android arm64-v8a | `php artisan native:run android`. The library targets API 26. Use the higher minimum required by your app and Mobile. The manifest adds `INTERNET` and `ACCESS_NETWORK_STATE`. |
 
-For Android, install Bash, Go 1.27.5 and the Android NDK on the Linux or macOS build machine. Set `ANDROID_HOME` to the SDK containing `ndk/27.0.12077973`, or point `ANDROID_NDK_HOME` at that NDK directly. NativePHP runs `bin/build-android` to compile [tsnet](https://pkg.go.dev/tailscale.com/tsnet) into the app's JNI libraries. The first build needs network access for Go modules. There is no Android binary to download.
+The first build needs access to [GitHub release assets](https://github.com/firstlightui/tailnet/releases/tag/v1.0.0-beta2). On Android, NativePHP downloads `libfirstlight_tailnet.so` into the generated project's `app/src/main/jniLibs/arm64-v8a` directory. The hook checks the SHA-256 digest before installation and reuse. A failed download or checksum mismatch stops the build.
 
 ## Use
 
@@ -44,7 +43,7 @@ Obtain a short-lived, single-use auth key at enrolment. Restrict the device's ac
 use FirstlightUI\Tailnet\Facades\Tailnet;
 
 // First enrolment. On later launches use Tailnet::start() with the saved identity.
-Tailnet::start($authKey, hostName: 'family-phone');
+Tailnet::start($authKey, hostName: 'mobile-client');
 ```
 
 In a later action, read the current URL. **Do not send the request if the URL is null.** Passing null to the client can bypass the proxy. `socks5h` lets the node resolve the name. Replace the example host with your own service.
@@ -60,7 +59,7 @@ if ($proxy === null) {
 
 $config = Http::withOptions(['proxy' => $proxy, 'allow_redirects' => false])
     ->timeout(10)
-    ->get('https://home.example.ts.net/api/config')
+    ->get('https://api.example.ts.net/api/config')
     ->throw()
     ->json();
 ```
@@ -92,6 +91,11 @@ Keep the status and proxy URL out of logs and UI state. The event carries only `
 ```bash
 composer install
 composer test
+```
+
+To test or rebuild the Android library itself, use Go 1.27.5. Cross-compilation also needs Bash on Linux or macOS and the Android NDK. Set `ANDROID_HOME` to the SDK containing `ndk/27.0.12077973`, or point `ANDROID_NDK_HOME` at the NDK directly.
+
+```bash
 go -C android test -race ./...
 bash bin/build-android
 ```
@@ -110,7 +114,7 @@ ditto -c -k --sequesterRsrc --keepParent TailscaleKit.xcframework TailscaleKit.x
 swift package compute-checksum TailscaleKit.xcframework.zip
 ```
 
-Attach the zip to a new release, then update the URL and checksum in `Package.swift` and the version in `nativephp.json`.
+For each release, stage both `TailscaleKit.xcframework.zip` and `libfirstlight_tailnet.so`. Before tagging, update the release URLs and SHA-256 digests in `Package.swift` and `src/Commands/BuildAndroid.php`, and both versions in `nativephp.json`. Publish both assets on the matching GitHub release. Keep previous releases intact for apps pinned to them.
 
 ## Licences
 

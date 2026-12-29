@@ -12,11 +12,11 @@ it('joins once, resumes without a key and signs out through the native bridge', 
     $bridge = Native::fakeBridge()->respondTo('Tailnet.Start', ['state' => 'starting']);
     $node = new Tailnet;
 
-    expect($node->start('one-use', hostName: 'family-phone'))->toBe(['state' => 'starting']);
+    expect($node->start('one-use', hostName: 'mobile-client'))->toBe(['state' => 'starting']);
     $node->start();
     $node->signOut();
 
-    $bridge->assertCalled('Tailnet.Start', fn ($p) => $p === ['authKey' => 'one-use', 'hostName' => 'family-phone'])
+    $bridge->assertCalled('Tailnet.Start', fn ($p) => $p === ['authKey' => 'one-use', 'hostName' => 'mobile-client'])
         ->assertCalled('Tailnet.Start', fn ($p) => $p === ['authKey' => null, 'hostName' => 'nativephp-app'])
         ->assertCalled('Tailnet.SignOut');
 });
