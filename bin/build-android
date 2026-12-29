@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${TAILNET_ANDROID_OUT:-$root/build/android}/arm64-v8a
+ndk=${ANDROID_NDK_HOME:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/ndk/27.0.12077973}
+case $(uname -s) in
+    Linux) host=linux-x86_64 ;;
+    Darwin) host=darwin-x86_64 ;;
+    *) echo 'Build Android on Linux or macOS.' >&2; exit 1 ;;
+esac
+export CC="$ndk/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android26-clang"
+[[ -x $CC ]] || { echo 'Set ANDROID_NDK_HOME to an installed Android NDK (tested with r27).' >&2; exit 1; }
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+export GOOS=android GOARCH=arm64 CGO_ENABLED=1 GOWORK=off
+go -C "$root/android" build -mod=readonly -trimpath -buildvcs=false -tags ts_omit_logtail \
+    -buildmode=c-shared -ldflags='-s -w -extldflags=-Wl,-z,max-page-size=16384' \
+    -o "$out/libfirstlight_tailnet.so" .
+rm -f "$out/libfirstlight_tailnet.h"

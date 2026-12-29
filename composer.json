@@ -1,11 +1,30 @@
 {
     "name": "firstlightui/tailnet",
-    "description": "An in-app Tailscale node for NativePHP Mobile: reach your tailnet from PHP with no VPN.",
+    "description": "Reach private Tailscale services from PHP on iOS and Android without a device VPN.",
     "type": "nativephp-plugin",
     "license": "MIT",
+    "keywords": ["nativephp", "nativephp-plugin", "tailscale", "tailnet", "socks5"],
+    "homepage": "https://github.com/firstlightui/tailnet",
+    "support": {
+        "email": "team@firstlightui.dev",
+        "issues": "https://github.com/firstlightui/tailnet/issues",
+        "source": "https://github.com/firstlightui/tailnet"
+    },
     "require": {
         "php": "^8.4",
         "nativephp/mobile": "^4.6"
+    },
+    "require-dev": {
+        "laravel/framework": "^12.0 || ^13.0",
+        "pestphp/pest": "^4.0 || ^5.0"
+    },
+    "scripts": {
+        "test": "pest"
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
     },
     "autoload": {
         "psr-4": {

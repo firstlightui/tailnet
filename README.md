@@ -1,42 +1,67 @@
 # Firstlight Tailnet
 
-Tailnet runs a Tailscale node inside your NativePHP Mobile app, so PHP can reach machines on your tailnet, such as a home server, with no VPN.
+Tailnet lets your NativePHP Mobile app call a private API by its Tailscale address or MagicDNS name. Only requests you send through the app's authenticated SOCKS5 proxy use the node. Other apps and normal HTTP requests keep their existing routes.
 
-- **No VPN, no extra app:** the node runs in the app's own process with Tailscale's [TailscaleKit](https://github.com/tailscale/libtailscale/tree/main/swift). There's no "Allow VPN" prompt or Network Extension entitlement, and it works alongside any VPN already on the phone.
-- **Plain Laravel HTTP:** the node serves a SOCKS5 proxy on loopback. Pass `Tailnet::proxyUrl()` to Laravel's HTTP client and requests reach tailnet addresses and MagicDNS names.
-- **Joins once:** the app joins with an auth key the first time and keeps its device identity in app storage, excluded from backups.
+The node runs in the app process. It needs no separate Tailscale app, system VPN permission or Network Extension entitlement. Both platforms keep the node identity in app storage excluded from backups.
 
-Free and MIT licensed. Composer package `firstlightui/tailnet`, PHP namespace `FirstlightUI\Tailnet`. Requires PHP 8.4 or later, `nativephp/mobile` ^4.6 and iOS 18.1 or later.
+Part of [Firstlight UI](https://firstlightui.dev/plugins). Free and MIT licensed. Requires PHP ^8.4 and `nativephp/mobile` ^4.6. The HTTP example needs cURL with SOCKS5 support.
 
-**Early release.** It builds and runs on the iOS 27 simulator and a physical iPhone, and reaches Tailscale's control server. Joining a tailnet end to end on a phone hasn't been tested yet.
-
-## What this does not do
-
-- **Android.** Not yet; Tailnet calls return `unavailable` there.
-- **Recover after suspension.** iOS can reclaim the loopback proxy while the app is in the background. Check `Tailnet::status()` when the app resumes and call `start()` again if requests fail.
-- **Run in the background.** The node runs while the app does.
-- **Interactive login.** Tailnet joins with an auth key. Tagged, pre-approved, single-use keys suit apps handed to other people.
+**`v1.0.0-beta1` adds Android support.** The earlier `v0.1.0` tag is iOS only. A live join and private request on a phone still need verification.
 
 ## Install
 
+To install the beta on either platform once the tag is available on GitHub, run these commands in your Laravel app:
+
 ```bash
-composer require firstlightui/tailnet
+composer config repositories.tailnet vcs https://github.com/firstlightui/tailnet
+composer require firstlightui/tailnet:1.0.0-beta1
 php artisan native:plugin:register firstlightui/tailnet
 ```
 
-There's nothing to add to Xcode. This repository is also a Swift package, and on every build NativePHP adds it to the app, which downloads the prebuilt TailscaleKit binary from this repository's release, about 26 MB.
+To test this checkout on either platform instead, put it next to the app as `../tailnet` on branch `main`. From the app directory:
+
+```bash
+composer config repositories.tailnet path ../tailnet
+composer require firstlightui/tailnet:dev-main
+php artisan native:plugin:register firstlightui/tailnet
+php artisan native:plugin:validate vendor/firstlightui/tailnet
+```
+
+Rebuild the native app after registration. A PHP-only update cannot install the bridge.
+
+| Platform | Build requirements |
+| --- | --- |
+| iOS 18.1+ | `php artisan native:run ios`. Swift Package Manager downloads the prebuilt [TailscaleKit](https://github.com/tailscale/libtailscale/tree/main/swift) binary from this repository's release. No Go toolchain or manual Xcode setup. |
+| Android arm64-v8a | `php artisan native:run android`. The library targets API 26. Use the higher minimum required by your app and Mobile. The manifest adds `INTERNET` and `ACCESS_NETWORK_STATE`. |
+
+For Android, install Bash, Go 1.27.5 and the Android NDK on the Linux or macOS build machine. Set `ANDROID_HOME` to the SDK containing `ndk/27.0.12077973`, or point `ANDROID_NDK_HOME` at that NDK directly. NativePHP runs `bin/build-android` to compile [tsnet](https://pkg.go.dev/tailscale.com/tsnet) into the app's JNI libraries. The first build needs network access for Go modules. There is no Android binary to download.
 
 ## Use
+
+Obtain a short-lived, single-use auth key at enrolment. Restrict the device's access with tailnet policy. Never ship a reusable key in the app or its `.env`. There is no interactive login.
+
+```php
+use FirstlightUI\Tailnet\Facades\Tailnet;
+
+// First enrolment. On later launches use Tailnet::start() with the saved identity.
+Tailnet::start($authKey, hostName: 'family-phone');
+```
+
+In a later action, read the current URL. **Do not send the request if the URL is null.** Passing null to the client can bypass the proxy. `socks5h` lets the node resolve the name. Replace the example host with your own service.
 
 ```php
 use FirstlightUI\Tailnet\Facades\Tailnet;
 use Illuminate\Support\Facades\Http;
 
-Tailnet::start($authKey, hostName: 'family-phone-colleen'); // returns at once
+$proxy = Tailnet::proxyUrl();
+if ($proxy === null) {
+    return;
+}
 
-// Once Tailnet::status()['state'] is 'running':
-$config = Http::withOptions(['proxy' => Tailnet::proxyUrl()])
-    ->get('http://100.95.107.93:8123/api/config')
+$config = Http::withOptions(['proxy' => $proxy, 'allow_redirects' => false])
+    ->timeout(10)
+    ->get('https://home.example.ts.net/api/config')
+    ->throw()
     ->json();
 ```
 
@@ -55,10 +80,23 @@ public function tailnetChanged(string $state, ?string $ip4 = null, ?string $erro
 
 | Method | Returns |
 | --- | --- |
-| `Tailnet::start(?string $authKey, string $hostName)` | The current status. The auth key is only needed the first time. |
-| `Tailnet::status()` | `state`, and when running `ip4`, `ip6`, `proxyHost`, `proxyPort` and `proxyCredential`. |
+| `Tailnet::start(?string $authKey = null, string $hostName = 'nativephp-app')` | The current snapshot. Calling again while starting or running does not replace the node. |
+| `Tailnet::status()` | `state`, plus `error` on failure or `ip4`, `ip6`, `proxyHost`, `proxyPort` and `proxyCredential` when running. Without `nativephp_call` the state is `unavailable`. |
 | `Tailnet::proxyUrl()` | A `socks5h://` URL for the HTTP client, or `null` when the node isn't running. |
-| `Tailnet::signOut()` | Stops the node and deletes its identity, so the next start needs a new key. |
+| `Tailnet::signOut()` | Returns void. Stops the node and removes its local identity. Enrol again with a fresh key. This does not revoke the device in the admin console. |
+
+Keep the status and proxy URL out of logs and UI state. The event carries only `state` and optional `ip4` or `error`. Android times out a join after 90 seconds. Neither platform runs a background service. After suspension, check status and handle connection failures: iOS can reclaim the loopback socket even if the snapshot still says `running`. Restart the app if needed.
+
+## Test the checkout
+
+```bash
+composer install
+composer test
+go -C android test -race ./...
+bash bin/build-android
+```
+
+The standalone build writes `build/android/arm64-v8a/libfirstlight_tailnet.so`. The automated tests use simulated bridge responses and nodes. On each device, join with a disposable key, check the running event, fetch a known private response by MagicDNS, relaunch without a key and verify the same identity. Test suspension and network changes, then sign out and confirm that `proxyUrl()` returns null and relaunch requires fresh enrolment.
 
 ## Rebuilding TailscaleKit
 
@@ -76,4 +114,4 @@ Attach the zip to a new release, then update the URL and checksum in `Package.sw
 
 ## Licences
 
-The plugin is MIT licensed ([LICENSE](LICENSE)). TailscaleKit and libtailscale are Copyright (c) Tailscale Inc & AUTHORS under the BSD 3-Clause licence ([LICENSE-TailscaleKit](LICENSE-TailscaleKit)); apps that ship them must include that notice. The app then contains encryption (WireGuard), so answer App Store Connect's export compliance question accordingly.
+The plugin is [MIT licensed](LICENSE). Include the BSD 3-Clause notices for [TailscaleKit and libtailscale](LICENSE-TailscaleKit) on iOS and [Tailscale](LICENSE-Tailscale) on Android, along with applicable dependency notices. The app contains WireGuard encryption. Account for it in store export compliance declarations.

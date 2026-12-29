@@ -32,23 +32,29 @@ class Tailnet
     }
 
     /**
-     * A proxy URL for Laravel's HTTP client, such as
-     * Http::withOptions(['proxy' => Tailnet::proxyUrl()]). socks5h makes the
-     * node resolve host names, so MagicDNS names work.
+     * Only send a request when this returns a URL. Passing null to the
+     * HTTP client can send it directly instead of through the node.
      */
     public function proxyUrl(): ?string
     {
         $status = $this->status();
 
-        if (($status['state'] ?? null) !== 'running' || empty($status['proxyPort'])) {
+        $port = $status['proxyPort'] ?? null;
+        $credential = $status['proxyCredential'] ?? null;
+        $host = $status['proxyHost'] ?? null;
+
+        if (($status['state'] ?? null) !== 'running'
+            || ! is_int($port) || $port < 1 || $port > 65535
+            || ! is_string($credential) || $credential === ''
+            || ! in_array($host, ['127.0.0.1', '::1'], true)) {
             return null;
         }
 
         return sprintf(
             'socks5h://tsnet:%s@%s:%d',
-            rawurlencode((string) $status['proxyCredential']),
-            $status['proxyHost'],
-            $status['proxyPort'],
+            rawurlencode($credential),
+            $host === '::1' ? '[::1]' : $host,
+            $port,
         );
     }
 
@@ -62,8 +68,9 @@ class Tailnet
             return ['state' => 'unavailable'];
         }
 
-        $result = nativephp_call($method, json_encode($params, JSON_FORCE_OBJECT));
+        $result = nativephp_call($method, json_encode($params, JSON_FORCE_OBJECT | JSON_THROW_ON_ERROR));
+        $response = is_string($result) ? json_decode($result, true) : null;
 
-        return is_string($result) ? (json_decode($result, true) ?: []) : [];
+        return is_array($response) ? $response : [];
     }
 }

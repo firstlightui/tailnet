@@ -1,28 +1,42 @@
 {
     "name": "firstlightui/tailnet",
     "description": "An in-app Tailscale node for NativePHP Mobile.",
-    "version": "0.1.0",
+    "version": "1.0.0-beta1",
     "namespace": "FirstlightTailnet",
     "platforms": [
+        "android",
         "ios"
     ],
     "bridge_functions": [
         {
             "name": "Tailnet.Start",
+            "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.Start",
             "ios": "TailnetFunctions.Start",
             "description": "Starts the in-app Tailscale node, joining with authKey the first time. Returns at once; TailnetStateChanged reports progress."
         },
         {
             "name": "Tailnet.Status",
+            "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.Status",
             "ios": "TailnetFunctions.Status",
             "description": "Returns the node state, its tailnet addresses and the loopback SOCKS5 proxy address and credential."
         },
         {
             "name": "Tailnet.SignOut",
+            "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.SignOut",
             "ios": "TailnetFunctions.SignOut",
             "description": "Stops the node and deletes its state, so the next start needs a new auth key."
         }
     ],
+    "android": {
+        "min_version": 26,
+        "permissions": [
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE"
+        ]
+    },
+    "hooks": {
+        "copy_assets": "nativephp:tailnet:build-android"
+    },
     "ios": {
         "dependencies": {
             "swift_packages": [
