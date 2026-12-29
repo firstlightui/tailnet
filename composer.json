@@ -12,7 +12,7 @@
     },
     "require": {
         "php": "^8.4",
-        "nativephp/mobile": "^4.6"
+        "nativephp/mobile": "^4.6.1"
     },
     "require-dev": {
         "laravel/framework": "^12.0 || ^13.0",

@@ -11,9 +11,9 @@ final class BuildAndroid extends NativePluginHookCommand
 
     protected $description = 'Install the verified Tailnet library for Android';
 
-    private const URL = 'https://github.com/firstlightui/tailnet/releases/download/v1.0.0-beta2/libfirstlight_tailnet.so';
+    private const URL = 'https://github.com/firstlightui/tailnet/releases/download/v1.0.0-beta3/libfirstlight_tailnet.so';
 
-    private const SHA256 = 'dbe3f1f18157ba7f54ce72bf6c0da136527a1983f2aa3341134a3f7350152d93';
+    private const SHA256 = '17006fff3724682be5b198dbe5cd755af10778e97bd200a9476b8df2f8a379fa';
 
     public function handle(): int
     {

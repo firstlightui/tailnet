@@ -1,7 +1,7 @@
 {
     "name": "firstlightui/tailnet",
     "description": "An in-app Tailscale node for NativePHP Mobile.",
-    "version": "1.0.0-beta2",
+    "version": "1.0.0-beta3",
     "namespace": "FirstlightTailnet",
     "platforms": [
         "android",
@@ -12,19 +12,25 @@
             "name": "Tailnet.Start",
             "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.Start",
             "ios": "TailnetFunctions.Start",
-            "description": "Starts the in-app Tailscale node, joining with authKey the first time. Returns at once; TailnetStateChanged reports progress."
+            "description": "Resumes the node or joins interactively or with authKey. Returns at once; TailnetStateChanged reports progress."
         },
         {
             "name": "Tailnet.Status",
             "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.Status",
             "ios": "TailnetFunctions.Status",
-            "description": "Returns the node state, its tailnet addresses and the loopback SOCKS5 proxy address and credential."
+            "description": "Returns state, authUrl during login, or addresses and proxy credentials when running."
+        },
+        {
+            "name": "Tailnet.OpenLogin",
+            "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.OpenLogin",
+            "ios": "TailnetFunctions.OpenLogin",
+            "description": "Requests the system browser for the current sign-in URL without using the proxy."
         },
         {
             "name": "Tailnet.SignOut",
             "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.SignOut",
             "ios": "TailnetFunctions.SignOut",
-            "description": "Stops the node and deletes its state, so the next start needs a new auth key."
+            "description": "Stops the node and deletes its state, so the next start requires enrolment."
         }
     ],
     "android": {
@@ -42,7 +48,7 @@
             "swift_packages": [
                 {
                     "url": "https://github.com/firstlightui/tailnet",
-                    "version": "1.0.0-beta2",
+                    "version": "1.0.0-beta3",
                     "products": [
                         "TailscaleKit"
                     ]

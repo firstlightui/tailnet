@@ -12,8 +12,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "TailscaleKit",
-            url: "https://github.com/firstlightui/tailnet/releases/download/v1.0.0-beta2/TailscaleKit.xcframework.zip",
-            checksum: "490391d7666fe9f55adbb141ac7ad6c034cbd743f41589bb355c42c63d9bacc5"
+            url: "https://github.com/firstlightui/tailnet/releases/download/v1.0.0-beta3/TailscaleKit.xcframework.zip",
+            checksum: "e97b41fd1e86dd3ad07037be0c70e4a442636b79b0d72aadc3a029fd307782be"
         ),
     ]
 )

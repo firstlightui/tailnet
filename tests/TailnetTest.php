@@ -1,6 +1,8 @@
 <?php
 
+use FirstlightUI\Tailnet\Events\TailnetStateChanged;
 use FirstlightUI\Tailnet\Tailnet;
+use Native\Mobile\Events\Contracts\DispatchableFromNative;
 use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
 
@@ -19,6 +21,25 @@ it('joins once, resumes without a key and signs out through the native bridge', 
     $bridge->assertCalled('Tailnet.Start', fn ($p) => $p === ['authKey' => 'one-use', 'hostName' => 'mobile-client'])
         ->assertCalled('Tailnet.Start', fn ($p) => $p === ['authKey' => null, 'hostName' => 'nativephp-app'])
         ->assertCalled('Tailnet.SignOut');
+});
+
+it('exposes a login link for QR rendering and requests the browser without replaying the URL', function () {
+    $login = ['state' => 'needs_login', 'authUrl' => 'https://login.tailscale.com/a/fixture'];
+    $bridge = Native::fakeBridge()->respondTo('Tailnet.Status', $login)
+        ->respondTo('Tailnet.OpenLogin', ['opened' => true]);
+    $node = new Tailnet;
+    expect($node->status())->toBe($login)
+        ->and(new TailnetStateChanged(...$login))->toBeInstanceOf(DispatchableFromNative::class)
+        ->and((new TailnetStateChanged(...$login))->authUrl)->toBe($login['authUrl'])
+        ->and($node->openLogin())->toBeTrue()
+        ->and($node->proxyUrl())->toBeNull();
+    $bridge->assertCalled('Tailnet.OpenLogin', fn ($params) => $params === []);
+
+    $bridge->respondTo('Tailnet.Status', ['state' => 'needs_machine_auth'])
+        ->respondTo('Tailnet.OpenLogin', ['opened' => false]);
+    expect($node->status())->toBe(['state' => 'needs_machine_auth'])
+        ->and($node->openLogin())->toBeFalse()
+        ->and($node->proxyUrl())->toBeNull();
 });
 
 it('uses proxy DNS and reads fresh credentials for each request', function () {

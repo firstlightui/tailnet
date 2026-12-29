@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build from a clean pinned checkout. Swift's logger alone cannot silence
+# tsnet's separate interactive login logger or the logtail uploader.
+root=$(git rev-parse --show-toplevel)
+mkdir -p "$root/build"
+git clone https://github.com/tailscale/libtailscale "$root/build/libtailscale"
+cd "$root/build/libtailscale"
+git checkout --detach 6e39932dde8ba75d13a79281cb0792d78e74e79f
+sed -i '' 's/&tsnet.Server{}/\&tsnet.Server{UserLogf: logger.Discard, Logf: logger.Discard}/' tailscale.go
+sed -i '' 's/-tags ios /-tags ios,ts_omit_logtail /g' Makefile
+grep -q 'UserLogf: logger.Discard' tailscale.go
+test "$(grep -c 'ios,ts_omit_logtail' Makefile)" = 3
+# Make stale Swift package references fail at compile time rather than log links.
+echo 'public let tailnetPrivateControlURL = kDefaultControlURL' >> swift/TailscaleKit/TailscaleNode.swift
+cd swift
+make ios-fat
+cd build/Build/Products/Release-iphonefat
+ditto -c -k --sequesterRsrc --keepParent TailscaleKit.xcframework "$root/build/TailscaleKit.xcframework.zip"
+swift package compute-checksum "$root/build/TailscaleKit.xcframework.zip"

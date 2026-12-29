@@ -4,16 +4,16 @@ Tailnet lets your NativePHP Mobile app reach private servers by Tailscale addres
 
 The node runs in the app process. It needs no separate Tailscale app, system VPN permission or Network Extension entitlement. Both platforms keep the node identity in app storage excluded from backups.
 
-Part of [Firstlight UI](https://firstlightui.dev/plugins). Free and MIT licensed. Requires PHP ^8.4 and `nativephp/mobile` ^4.6. The HTTP example needs cURL with SOCKS5 support.
+Part of [Firstlight UI](https://firstlightui.dev/plugins). Free and MIT licensed. Requires PHP ^8.4 and `nativephp/mobile` ^4.6.1. The HTTP example needs cURL with SOCKS5 support.
 
-**`v1.0.0-beta2` uses prebuilt libraries on both platforms.** You don't need Go to build your app. A live join and private request on a phone still need verification.
+**Beta3 adds browser and QR sign-in alongside auth keys.** Both platforms use prebuilt libraries. You don't need Go to build your app.
 
 ## Install
 
 Install the beta from [Packagist](https://packagist.org/packages/firstlightui/tailnet) in your Laravel app. Pin the version so Composer selects the beta on both platforms:
 
 ```bash
-composer require firstlightui/tailnet:1.0.0-beta2
+composer require firstlightui/tailnet:1.0.0-beta3
 php artisan native:plugin:register firstlightui/tailnet
 ```
 
@@ -26,18 +26,41 @@ php artisan native:plugin:register firstlightui/tailnet
 php artisan native:plugin:validate vendor/firstlightui/tailnet
 ```
 
-Rebuild the native app after registration. A PHP-only update cannot install the bridge. If upgrading from beta1, check that Xcode resolves the Tailnet package at `1.0.0-beta2` or later. If the generated project still references `0.1.0`, regenerate it after saving any native customisations.
+Rebuild the native app after registration. A PHP-only update cannot install the bridge. When the Swift package version changes, save native customisations and run `php artisan native:install ios` to regenerate the Xcode project before rebuilding. Do not use the beta2 framework for interactive login: its default tsnet logger prints sign-in links.
 
 | Platform | Build requirements |
 | --- | --- |
 | iOS 18.1+ | `php artisan native:run ios`. Swift Package Manager downloads and verifies `TailscaleKit.xcframework.zip` for device and simulator. |
 | Android arm64-v8a | `php artisan native:run android`. The library targets API 26. Use the higher minimum required by your app and Mobile. The manifest adds `INTERNET` and `ACCESS_NETWORK_STATE`. |
 
-The first build needs access to [GitHub release assets](https://github.com/firstlightui/tailnet/releases/tag/v1.0.0-beta2). On Android, NativePHP downloads `libfirstlight_tailnet.so` into the generated project's `app/src/main/jniLibs/arm64-v8a` directory. The hook checks the SHA-256 digest before installation and reuse. A failed download or checksum mismatch stops the build.
+The first build needs access to [GitHub release assets](https://github.com/firstlightui/tailnet/releases/tag/v1.0.0-beta3). On Android, NativePHP downloads `libfirstlight_tailnet.so` into the generated project's `app/src/main/jniLibs/arm64-v8a` directory. The hook checks the SHA-256 digest before installation and reuse. A failed download or checksum mismatch stops the build.
 
-## Use
+## Sign in by link or QR
 
-Obtain a short-lived, single-use auth key at enrolment. Restrict the device's access with tailnet policy. Never ship a reusable key in the app or its `.env`. There is no interactive login.
+Call `Tailnet::start(hostName: 'mobile-client')` once. It returns immediately and resumes a saved identity if possible. Otherwise wait for `needs_login`. Offer both actions for the **same** `authUrl`:
+
+1. On this phone, call `Tailnet::openLogin()` from a button tap. It asks the system to open the current public Tailscale link directly, without the SOCKS proxy. `true` means a launch was requested, not that sign-in succeeded. If it returns `false`, refresh status. Avoid browser helpers that log their URL arguments.
+2. On another phone, scan a locally generated QR and finish sign-in in the browser. Only show it to someone trusted to enrol this app. The account that **completes sign-in** normally [owns the node](https://tailscale.com/docs/concepts/tailscale-identity) and grants it that identity's access. Scanning does not enrol the scanning phone or merely approve someone else's device.
+
+For a local QR, install `composer require endroid/qr-code:^6.4`. Run this during render and display `$qr` as an image data URI only while non-null. `SvgWriter` works in a Blade WebView with SimpleXML and no GD. For a PNG-only image view, substitute `PngWriter` if the embedded PHP runtime has GD with `imagepng()`.
+
+```php
+use Endroid\QrCode\QrCode;
+use Endroid\QrCode\Writer\SvgWriter;
+use FirstlightUI\Tailnet\Facades\Tailnet;
+
+$status = Tailnet::status();
+$url = ($status['state'] ?? null) === 'needs_login' ? ($status['authUrl'] ?? null) : null;
+$qr = $url ? (new SvgWriter)->write(new QrCode(data: $url, size: 320, margin: 48))->getDataUri() : null;
+```
+
+Re-read status on each event and when returning from the browser. Replace the QR if the URL changes. Remove both actions whenever the URL disappears. Never persist, log, trace or upload the URL, QR, full snapshot or event payload. NativePHP can deliver events to page WebViews as well as native listeners. Use trusted app content and no external QR service.
+
+`needs_machine_auth` means wait for an Owner, Admin or IT admin to [approve the device in Machines](https://tailscale.com/docs/features/access-control/device-management/device-approval). No new login is needed. Both human waits are separate from the 90-second connection stall limit. Keep the app active or return to it. Wait for `running` before making private requests. To cancel or change enrolment methods, call `signOut()` first. This deletes any saved local identity.
+
+## Join with an auth key
+
+Obtain a short-lived, single-use auth key at enrolment. A key normally joins as its creator or its assigned tags. Unless pre-approved it can still require device approval. Restrict the device's access with tailnet policy. Never ship a reusable key in the app or its `.env`.
 
 ```php
 use FirstlightUI\Tailnet\Facades\Tailnet;
@@ -71,20 +94,21 @@ use FirstlightUI\Tailnet\Events\TailnetStateChanged;
 use Native\Mobile\Attributes\On;
 
 #[On(TailnetStateChanged::class)]
-public function tailnetChanged(string $state, ?string $ip4 = null, ?string $error = null): void
+public function tailnetChanged(string $state, ?string $ip4 = null, ?string $error = null, ?string $authUrl = null): void
 {
-    // $state is starting, running, stopped or error
+    // Re-render from current status, including on a replacement needs_login link.
 }
 ```
 
 | Method | Returns |
 | --- | --- |
 | `Tailnet::start(?string $authKey = null, string $hostName = 'nativephp-app')` | The current snapshot. Calling again while starting or running does not replace the node. |
-| `Tailnet::status()` | `state`, plus `error` on failure or `ip4`, `ip6`, `proxyHost`, `proxyPort` and `proxyCredential` when running. Without `nativephp_call` the state is `unavailable`. |
+| `Tailnet::status()` | `stopped`, `starting`, `needs_login` with `authUrl`, `needs_machine_auth`, `error` with `error`, or `running` with `ip4`, `ip6`, `proxyHost`, `proxyPort` and `proxyCredential`. Without `nativephp_call` the state is `unavailable`. |
+| `Tailnet::openLogin()` | Requests the current login link in the browser. Returns `false` when no link is ready. |
 | `Tailnet::proxyUrl()` | A `socks5h://` URL for the HTTP client, or `null` when the node isn't running. |
-| `Tailnet::signOut()` | Returns void. Stops the node and removes its local identity. Enrol again with a fresh key. This does not revoke the device in the admin console. |
+| `Tailnet::signOut()` | Returns void. Stops the node and removes its local identity. This does not revoke the device in the admin console. |
 
-Keep the status and proxy URL out of logs and UI state. The event carries only `state` and optional `ip4` or `error`. Android times out a join after 90 seconds. Neither platform runs a background service. After suspension, check status and handle connection failures: iOS can reclaim the loopback socket even if the snapshot still says `running`. Restart the app if needed.
+Keep proxy credentials and the proxy URL out of logs and UI state. Events carry only `state` and optional `ip4`, `error` or `authUrl`. Neither platform runs a background service. After suspension, check status and handle connection failures: iOS can reclaim the loopback socket even if the snapshot still says `running`. Restart the app if needed.
 
 ## Test the checkout
 
@@ -104,14 +128,10 @@ The standalone build writes `build/android/arm64-v8a/libfirstlight_tailnet.so`. 
 
 ## Rebuilding TailscaleKit
 
-The binary comes from [tailscale/libtailscale](https://github.com/tailscale/libtailscale) at [`6e39932`](https://github.com/tailscale/libtailscale/commit/6e39932), built with Go 1.27.3 and Xcode 27.3 for device and simulator. To build a new one:
+Build from the repository root with Go 1.27.5 and Xcode 27.3 on macOS. The script clones [libtailscale at 6e39932](https://github.com/tailscale/libtailscale/commit/6e39932) into a fresh `build/libtailscale`, discards both tsnet loggers and compiles out log uploads for device and simulator. It exports a control URL constant so the bridge cannot accidentally compile with an older logging framework.
 
 ```bash
-git clone https://github.com/tailscale/libtailscale && cd libtailscale/swift
-make ios-fat
-cd build/Build/Products/Release-iphonefat
-ditto -c -k --sequesterRsrc --keepParent TailscaleKit.xcframework TailscaleKit.xcframework.zip
-swift package compute-checksum TailscaleKit.xcframework.zip
+bash bin/build-ios
 ```
 
 For each release, stage both `TailscaleKit.xcframework.zip` and `libfirstlight_tailnet.so`. Before tagging, update the release URLs and SHA-256 digests in `Package.swift` and `src/Commands/BuildAndroid.php`, and both versions in `nativephp.json`. Publish both assets on the matching GitHub release. Keep previous releases intact for apps pinned to them.

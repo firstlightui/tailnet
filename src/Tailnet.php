@@ -5,8 +5,7 @@ namespace FirstlightUI\Tailnet;
 class Tailnet
 {
     /**
-     * Start the node. The auth key is only needed the first time; the node
-     * keeps its identity in app storage after that.
+     * Resume the saved identity or enrol with a key or interactive sign-in.
      *
      * @return array<string, mixed>
      */
@@ -16,14 +15,20 @@ class Tailnet
     }
 
     /**
-     * state is one of stopped, starting, running or error. When running it
-     * also has ip4, ip6, proxyHost, proxyPort and proxyCredential.
+     * Only needs_login carries authUrl. During needs_machine_auth wait for
+     * approval. Only running carries addresses and proxy credentials.
      *
      * @return array<string, mixed>
      */
     public function status(): array
     {
         return $this->call('Tailnet.Status');
+    }
+
+    /** Request the system browser for the current login, without using the proxy. */
+    public function openLogin(): bool
+    {
+        return ($this->call('Tailnet.OpenLogin')['opened'] ?? false) === true;
     }
 
     public function signOut(): void

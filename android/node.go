@@ -4,9 +4,12 @@ import (
 	"context"
 	"net/netip"
 	"os"
+	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
@@ -14,29 +17,94 @@ import (
 
 type node interface {
 	Up(context.Context) (*ipnstate.Status, error)
+	StatusWithoutPeers(context.Context) (*ipnstate.Status, error)
 	Loopback() (addr, proxy, localAPI string, err error)
 	Close() error
 }
 
-type snapshot map[string]any
+type server struct{ *tsnet.Server }
 
-// Kotlin serializes start/status/signOut. Only the worker runs concurrently.
-type manager struct {
-	server  node
-	cancel  context.CancelFunc
-	result  chan snapshot
-	current snapshot
+func (s server) StatusWithoutPeers(ctx context.Context) (*ipnstate.Status, error) {
+	// tsnet.LocalClient uses the node's in-memory listener, not Loopback.
+	client, err := s.LocalClient()
+	if err != nil {
+		return nil, err
+	}
+	return client.StatusWithoutPeers(ctx)
 }
 
-func (m *manager) start(s node) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+type snapshot map[string]any
+
+var loginURL = regexp.MustCompile(`^https://login\.tailscale\.com/a/[A-Za-z0-9_-]+$`)
+
+// Kotlin serializes start/status/signOut. The monitor publishes immutable snapshots.
+type manager struct {
+	server   node
+	cancel   context.CancelFunc
+	result   chan snapshot
+	current  snapshot
+	progress atomic.Value
+}
+
+func (m *manager) start(s node, interactive bool) {
+	ctx, cancel := context.WithCancel(context.Background())
 	m.server, m.cancel = s, cancel
 	m.current = snapshot{"state": "starting"}
+	m.progress.Store(m.current)
 	m.result = make(chan snapshot, 1)
+	done := make(chan struct{})
 	go func() {
-		defer cancel()
-		m.result <- connect(ctx, s)
+		defer close(done)
+		m.monitor(ctx, s, interactive)
+		cancel()
 	}()
+	go func() {
+		result := connect(ctx, s)
+		cancel()
+		<-done
+		m.result <- result
+	}()
+}
+
+func (m *manager) monitor(ctx context.Context, s node, interactive bool) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	// Bound stalled connections, but don't charge time spent waiting for a person.
+	stall := time.NewTimer(90 * time.Second)
+	defer stall.Stop()
+	waiting := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-stall.C:
+			return
+		case <-tick.C:
+			poll, cancel := context.WithTimeout(ctx, 3*time.Second)
+			st, err := s.StatusWithoutPeers(poll)
+			cancel()
+			next := snapshot{"state": "starting"}
+			if err == nil && st != nil {
+				switch st.BackendState {
+				case ipn.NeedsMachineAuth.String():
+					next = snapshot{"state": "needs_machine_auth"}
+				case ipn.NeedsLogin.String():
+					if interactive && loginURL.MatchString(st.AuthURL) {
+						next = snapshot{"state": "needs_login", "authUrl": st.AuthURL}
+					}
+				}
+			}
+			if pending := next["state"] != "starting"; pending != waiting {
+				waiting = pending
+				if waiting {
+					stall.Stop()
+				} else {
+					stall.Reset(90 * time.Second)
+				}
+			}
+			m.progress.Store(next)
+		}
+	}
 }
 
 func connect(ctx context.Context, s node) snapshot {
@@ -65,10 +133,14 @@ func (m *manager) status() snapshot {
 	select {
 	case m.current = <-m.result:
 		m.result = nil
+		m.progress.Store(snapshot(nil))
 		if m.current["state"] == "error" {
 			m.close()
 		}
 	default:
+		if m.result != nil {
+			return m.progress.Load().(snapshot)
+		}
 	}
 	return m.current
 }
@@ -78,6 +150,7 @@ func (m *manager) close() {
 		m.cancel()
 		if m.result != nil {
 			<-m.result
+			m.progress.Store(snapshot(nil))
 		}
 		m.server.Close()
 		m.server, m.cancel, m.result = nil, nil, nil
@@ -102,7 +175,7 @@ func request(action, dir, host, key string) snapshot {
 	switch action {
 	case "start":
 		if app.server == nil {
-			app.start(&tsnet.Server{Dir: dir, Hostname: host, AuthKey: key, UserLogf: logger.Discard, Logf: logger.Discard})
+			app.start(server{&tsnet.Server{Dir: dir, Hostname: host, AuthKey: key, UserLogf: logger.Discard, Logf: logger.Discard}}, key == "")
 		}
 	case "stop":
 		return app.signOut(dir)

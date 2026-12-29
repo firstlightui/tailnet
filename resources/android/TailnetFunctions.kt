@@ -1,5 +1,7 @@
 package dev.firstlightui.plugins.tailnet
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.Keep
@@ -25,12 +27,17 @@ object TailnetFunctions {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var target = WeakReference<FragmentActivity>(null)
-    private var snapshot: Map<String, Any> = mapOf("state" to "stopped")
+    @Volatile private var snapshot: Map<String, Any> = mapOf("state" to "stopped")
+    private val joining = setOf("starting", "needs_login", "needs_machine_auth")
 
     private fun publish(next: Map<String, Any>) {
         snapshot = next
-        val payload = JSONObject(next.filterKeys { it == "state" || it == "ip4" || it == "error" }).toString()
+        val payload = JSONObject(next.filterKeys {
+            it == "state" || it == "ip4" || it == "error" || (it == "authUrl" && next["state"] == "needs_login")
+        }).toString()
         main.post {
+            // A queued login link may already have rotated or been cancelled.
+            if (next["state"] == "needs_login" && snapshot !== next) return@post
             val activity = target.get() ?: return@post
             if (!activity.isDestroyed && !activity.isFinishing) {
                 NativeActionCoordinator.dispatchEvent(
@@ -50,27 +57,28 @@ object TailnetFunctions {
     }
 
     // Poll only while joining. A sign-out or a new start invalidates previous work.
-    private fun watch(starting: Map<String, Any>) {
+    private fun watch(expected: Map<String, Any>) {
         worker.schedule({
             synchronized(this) {
-                if (snapshot === starting) {
+                if (snapshot === expected) {
                     val next = invoke("status", "")
-                    if (next["state"] == "starting") watch(starting) else publish(next)
+                    if (next != expected) publish(next)
+                    if (snapshot["state"] in joining) watch(snapshot)
                 }
             }
-        }, 200, TimeUnit.MILLISECONDS)
+        }, if (expected["state"] == "starting") 200 else 1000, TimeUnit.MILLISECONDS)
     }
 
     class Start(private val activity: FragmentActivity) : BridgeFunction {
         init { target = WeakReference(activity) }
 
         override fun execute(parameters: Map<String, Any>): Map<String, Any> = synchronized(TailnetFunctions) {
-            if (snapshot["state"] != "starting" && snapshot["state"] != "running") {
+            if (snapshot["state"] !in joining && snapshot["state"] != "running") {
                 val dir = File(activity.noBackupFilesDir, "tailnet").absolutePath
                 val host = parameters["hostName"] as? String ?: "nativephp-app"
                 val key = parameters["authKey"] as? String ?: ""
                 publish(invoke("start", dir, host, key))
-                if (snapshot["state"] == "starting") watch(snapshot)
+                if (snapshot["state"] in joining) watch(snapshot)
             }
             BridgeResponse.success(snapshot)
         }
@@ -81,6 +89,25 @@ object TailnetFunctions {
 
         override fun execute(parameters: Map<String, Any>): Map<String, Any> = synchronized(TailnetFunctions) {
             BridgeResponse.success(snapshot)
+        }
+    }
+
+    /** Only open the current node's link. Never accept or log a caller-supplied URL. */
+    class OpenLogin(private val activity: FragmentActivity) : BridgeFunction {
+        init { target = WeakReference(activity) }
+
+        override fun execute(parameters: Map<String, Any>): Map<String, Any> = synchronized(TailnetFunctions) {
+            val current = if (snapshot["state"] == "needs_login") invoke("status", "") else snapshot
+            val url = current["authUrl"] as? String
+            val opened = if (current["state"] == "needs_login" && url != null && !activity.isDestroyed && !activity.isFinishing) {
+                try {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    true
+                } catch (_: RuntimeException) {
+                    false
+                }
+            } else false
+            BridgeResponse.success(mapOf("opened" to opened))
         }
     }
 
