@@ -1,0 +1,28 @@
+{
+    "name": "firstlightui/tailnet",
+    "description": "An in-app Tailscale node for NativePHP Mobile: reach your tailnet from PHP with no VPN.",
+    "type": "nativephp-plugin",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "nativephp/mobile": "^4.6"
+    },
+    "autoload": {
+        "psr-4": {
+            "FirstlightUI\\Tailnet\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "FirstlightUI\\Tailnet\\TailnetServiceProvider"
+            ],
+            "aliases": {
+                "Tailnet": "FirstlightUI\\Tailnet\\Facades\\Tailnet"
+            }
+        },
+        "nativephp": {
+            "manifest": "nativephp.json"
+        }
+    }
+}

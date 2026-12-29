@@ -1,0 +1,6 @@
+/vendor/
+/composer.lock
+/.build/
+/.swiftpm/
+/resources/ios/.build/
+*.zip
