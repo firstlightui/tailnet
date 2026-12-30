@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import TailscaleKit
 import UIKit
 
@@ -24,6 +25,16 @@ final class TailnetManager: @unchecked Sendable {
     private let lock = NSLock()
     private var lifecycle: Task<TailscaleNode?, Never>?
     private var snapshot: [String: Any] = ["state": "stopped"]
+    private var hostName: String?
+    private var checking = false
+    private var revision = 0
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                               object: nil, queue: nil) { [weak self] _ in
+            _ = self?.restart(checkFirst: true)
+        }
+    }
 
     private var stateDir: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -37,6 +48,7 @@ final class TailnetManager: @unchecked Sendable {
     func start(authKey: String?, hostName: String) -> [String: Any] {
         lock.withLock {
             guard snapshot["state"] as? String == "stopped" || snapshot["state"] as? String == "error" else { return snapshot }
+            self.hostName = hostName
             let previous = lifecycle
             publish(["state": "starting"])
             lifecycle = Task.detached {
@@ -48,8 +60,32 @@ final class TailnetManager: @unchecked Sendable {
         }
     }
 
+    func restart(checkFirst: Bool = false) -> [String: Any] {
+        lock.withLock {
+            guard let hostName, let previous = lifecycle else { return snapshot }
+            if checking && !checkFirst { checking = false }
+            guard snapshot["state"] as? String == "running" ||
+                    (!checkFirst && snapshot["state"] as? String == "error") else { return snapshot }
+            checking = checkFirst
+            publish(["state": "starting"])
+            lifecycle = Task.detached {
+                if let node = await previous.value {
+                    if checkFirst, (try? await self.publishRunning(node, checking: true)) == true {
+                        return node
+                    }
+                    try? await node.close()
+                }
+                self.lock.withLock { self.checking = false }
+                guard !Task.isCancelled else { return nil }
+                return await self.bringUp(authKey: nil, hostName: hostName)
+            }
+            return snapshot
+        }
+    }
+
     func signOut() {
         lock.withLock {
+            hostName = nil
             let previous = lifecycle
             previous?.cancel()
             // Serialize close and deletion with any immediate restart.
@@ -63,6 +99,7 @@ final class TailnetManager: @unchecked Sendable {
     }
 
     private func bringUp(authKey: String?, hostName: String) async -> TailscaleNode? {
+        var opened: TailscaleNode?
         do {
             var dir = stateDir
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -80,6 +117,7 @@ final class TailnetManager: @unchecked Sendable {
                 ephemeral: false
             )
             let node = try TailscaleNode(config: config, logger: nil)
+            opened = node
             // Initialisation starts tsnet. Never open loopback while signing in.
             var deadline: ContinuousClock.Instant? = .now + .seconds(90)
             while true {
@@ -100,23 +138,10 @@ final class TailnetManager: @unchecked Sendable {
                 try await Task.sleep(for: .seconds(1))
             }
             try Task.checkCancellation()
-            // Running is already confirmed. up() could block sign-out indefinitely
-            // if the node drops back to NeedsLogin between these calls.
-            let loopback = try await node.loopback()
-            let addrs = try await node.addrs()
-            lock.withLock {
-                guard !Task.isCancelled else { return }
-                publish([
-                    "state": "running",
-                    "ip4": addrs.ip4 ?? "",
-                    "ip6": addrs.ip6 ?? "",
-                    "proxyHost": loopback.ip ?? "127.0.0.1",
-                    "proxyPort": loopback.port ?? 0,
-                    "proxyCredential": loopback.proxyCredential,
-                ])
-            }
+            guard try await publishRunning(node, checking: false) else { throw URLError(.cannotConnectToHost) }
             return node
         } catch {
+            try? await opened?.close()
             lock.withLock {
                 if !Task.isCancelled { publish(["state": "error", "error": "Unable to join the tailnet."]) }
             }
@@ -124,17 +149,47 @@ final class TailnetManager: @unchecked Sendable {
         }
     }
 
-    // Called under lock. A queued login event must not reveal a superseded link.
+    private func publishRunning(_ node: TailscaleNode, checking: Bool) async throws -> Bool {
+        // Never query LocalAPI over the listener we are trying to diagnose.
+        let backend = try JSONDecoder().decode(TailnetBackend.self, from: await node.statusJSON())
+        guard backend.BackendState == "Running" else { return false }
+        let addrs = try await node.addrs()
+        let proxy = try await node.loopback()
+        guard addrs.ip4 != nil || addrs.ip6 != nil,
+              let host = proxy.ip, host == "127.0.0.1" || host == "::1",
+              let port = proxy.port, let number = UInt16(exactly: port), number != 0,
+              !proxy.proxyCredential.isEmpty else { return false }
+
+        // Require SOCKS5 username/password negotiation, not just an open port.
+        let connection = NWConnection(host: .init(host), port: .init(rawValue: number)!, using: .tcp)
+        let queue = DispatchQueue.global()
+        let ready = await withCheckedContinuation { continuation in
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 2) { connection.cancel() }
+            connection.send(content: Data([5, 1, 2]), completion: .idempotent)
+            connection.receive(minimumIncompleteLength: 2, maximumLength: 2) { data, _, _, _ in
+                connection.cancel()
+                continuation.resume(returning: data == Data([5, 2]))
+            }
+        }
+        return lock.withLock {
+            guard ready, !Task.isCancelled, !checking || self.checking else { return false }
+            self.checking = false
+            publish(["state": "running", "ip4": addrs.ip4 ?? "", "ip6": addrs.ip6 ?? "",
+                     "proxyHost": host, "proxyPort": port, "proxyCredential": proxy.proxyCredential])
+            return true
+        }
+    }
+
+    // Called under lock. Drop superseded login links and proxy credentials.
     private func publish(_ s: [String: Any]) {
         snapshot = s
-        var payload: [String: Any] = ["state": s["state"] ?? "stopped"]
-        if let ip4 = s["ip4"] { payload["ip4"] = ip4 }
-        if let error = s["error"] { payload["error"] = error }
-        let link = s["authUrl"] as? String
-        payload["authUrl"] = link
+        revision += 1
+        let expected = revision
         DispatchQueue.main.async {
-            if let link, self.status()["authUrl"] as? String != link { return }
-            LaravelBridge.shared.send?("FirstlightUI\\Tailnet\\Events\\TailnetStateChanged", payload)
+            if s["authUrl"] != nil || s["proxyCredential"] != nil,
+               self.lock.withLock({ self.revision != expected }) { return }
+            LaravelBridge.shared.send?("FirstlightUI\\Tailnet\\Events\\TailnetStateChanged", s)
         }
     }
 }
@@ -145,6 +200,12 @@ enum TailnetFunctions {
             let authKey = parameters["authKey"] as? String
             let hostName = parameters["hostName"] as? String ?? "nativephp-app"
             return BridgeResponse.success(data: TailnetManager.shared.start(authKey: authKey, hostName: hostName))
+        }
+    }
+
+    class Restart: BridgeFunction {
+        func execute(parameters: [String: Any]) throws -> [String: Any] {
+            BridgeResponse.success(data: TailnetManager.shared.restart())
         }
     }
 

@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Facade;
 
 /**
  * @method static array start(?string $authKey = null, string $hostName = 'nativephp-app')
+ * @method static array restart()
  * @method static array status()
  * @method static bool openLogin()
  * @method static void signOut()

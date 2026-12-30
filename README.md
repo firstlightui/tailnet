@@ -13,7 +13,7 @@ Part of [Firstlight UI](https://firstlightui.dev/plugins). Free and MIT licensed
 Install the beta from [Packagist](https://packagist.org/packages/firstlightui/tailnet) in your Laravel app. Pin the version so Composer selects the beta on both platforms:
 
 ```bash
-composer require firstlightui/tailnet:1.0.0-beta3
+composer require firstlightui/tailnet:1.0.0-beta4
 php artisan native:plugin:register firstlightui/tailnet
 ```
 
@@ -33,7 +33,7 @@ Rebuild the native app after registration. A PHP-only update cannot install the 
 | iOS 18.1+ | `php artisan native:run ios`. Swift Package Manager downloads and verifies `TailscaleKit.xcframework.zip` for device and simulator. |
 | Android arm64-v8a | `php artisan native:run android`. The library targets API 26. Use the higher minimum required by your app and Mobile. The manifest adds `INTERNET` and `ACCESS_NETWORK_STATE`. |
 
-The first build needs access to [GitHub release assets](https://github.com/firstlightui/tailnet/releases/tag/v1.0.0-beta3). On Android, NativePHP downloads `libfirstlight_tailnet.so` into the generated project's `app/src/main/jniLibs/arm64-v8a` directory. The hook checks the SHA-256 digest before installation and reuse. A failed download or checksum mismatch stops the build.
+The first build needs access to [GitHub release assets](https://github.com/firstlightui/tailnet/releases/tag/v1.0.0-beta4). On Android, NativePHP downloads `libfirstlight_tailnet.so` into the generated project's `app/src/main/jniLibs/arm64-v8a` directory. The hook checks the SHA-256 digest before installation and reuse. A failed download or checksum mismatch stops the build.
 
 ## Sign in by link or QR
 
@@ -94,7 +94,7 @@ use FirstlightUI\Tailnet\Events\TailnetStateChanged;
 use Native\Mobile\Attributes\On;
 
 #[On(TailnetStateChanged::class)]
-public function tailnetChanged(string $state, ?string $ip4 = null, ?string $error = null, ?string $authUrl = null): void
+public function tailnetChanged(string $state, ...$details): void
 {
     // Re-render from current status, including on a replacement needs_login link.
 }
@@ -103,12 +103,15 @@ public function tailnetChanged(string $state, ?string $ip4 = null, ?string $erro
 | Method | Returns |
 | --- | --- |
 | `Tailnet::start(?string $authKey = null, string $hostName = 'nativephp-app')` | The current snapshot. Calling again while starting or running does not replace the node. |
+| `Tailnet::restart()` | Rebuilds a running or failed node with the same host name and saved identity. Returns `starting` while rebuilding. Leaves stopped, joining and pending login or approval sessions alone. |
 | `Tailnet::status()` | `stopped`, `starting`, `needs_login` with `authUrl`, `needs_machine_auth`, `error` with `error`, or `running` with `ip4`, `ip6`, `proxyHost`, `proxyPort` and `proxyCredential`. Without `nativephp_call` the state is `unavailable`. |
 | `Tailnet::openLogin()` | Requests the current login link in the browser. Returns `false` when no link is ready. |
 | `Tailnet::proxyUrl()` | A `socks5h://` URL for the HTTP client, or `null` when the node isn't running. |
 | `Tailnet::signOut()` | Returns void. Stops the node and removes its local identity. This does not revoke the device in the admin console. |
 
-Keep proxy credentials and the proxy URL out of logs and UI state. Events carry only `state` and optional `ip4`, `error` or `authUrl`. Neither platform runs a background service. After suspension, check status and handle connection failures: iOS can reclaim the loopback socket even if the snapshot still says `running`. Restart the app if needed.
+On foreground, a running node returns to `starting` while Tailnet checks the backend and negotiates SOCKS5 on loopback. `proxyUrl()` returns `null` during this check. If either check fails, Tailnet closes the node and rejoins from disk without replaying the enrolment key. Neither platform runs a background service. After process termination call `start()` again.
+
+`TailnetStateChanged` now includes `ip4`, `ip6`, `proxyHost`, `proxyPort` and `proxyCredential` when running. **Treat events as sensitive**, including in WebViews. Keep them out of logs and UI state. Read `proxyUrl()` again for each request. The local checks cannot guarantee that a particular peer is reachable. If requests still fail, call `Tailnet::restart()` once and wait for `running` before retrying a safe request. Only `signOut()` deletes the saved identity.
 
 ## Test the checkout
 

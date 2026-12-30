@@ -8,6 +8,7 @@ import androidx.annotation.Keep
 import androidx.fragment.app.FragmentActivity
 import com.nativephp.mobile.bridge.BridgeFunction
 import com.nativephp.mobile.bridge.BridgeResponse
+import com.nativephp.mobile.lifecycle.NativePHPLifecycle
 import com.nativephp.mobile.utils.NativeActionCoordinator
 import java.io.File
 import java.lang.ref.WeakReference
@@ -30,14 +31,26 @@ object TailnetFunctions {
     @Volatile private var snapshot: Map<String, Any> = mapOf("state" to "stopped")
     private val joining = setOf("starting", "needs_login", "needs_machine_auth")
 
+    init {
+        NativePHPLifecycle.on(NativePHPLifecycle.Events.ON_RESUME) {
+            synchronized(this) { if (snapshot["state"] == "running") recover("check") }
+        }
+    }
+
+    private fun recover(action: String) {
+        val next = invoke(action, "")
+        if (next != snapshot) {
+            publish(next)
+            if (next["state"] in joining) watch(next)
+        }
+    }
+
     private fun publish(next: Map<String, Any>) {
         snapshot = next
-        val payload = JSONObject(next.filterKeys {
-            it == "state" || it == "ip4" || it == "error" || (it == "authUrl" && next["state"] == "needs_login")
-        }).toString()
+        val payload = JSONObject(next).toString()
         main.post {
-            // A queued login link may already have rotated or been cancelled.
-            if (next["state"] == "needs_login" && snapshot !== next) return@post
+            // Never deliver superseded login links or credentials.
+            if (("authUrl" in next || "proxyCredential" in next) && snapshot !== next) return@post
             val activity = target.get() ?: return@post
             if (!activity.isDestroyed && !activity.isFinishing) {
                 NativeActionCoordinator.dispatchEvent(
@@ -80,6 +93,15 @@ object TailnetFunctions {
                 publish(invoke("start", dir, host, key))
                 if (snapshot["state"] in joining) watch(snapshot)
             }
+            BridgeResponse.success(snapshot)
+        }
+    }
+
+    class Restart(activity: FragmentActivity) : BridgeFunction {
+        init { target = WeakReference(activity) }
+
+        override fun execute(parameters: Map<String, Any>): Map<String, Any> = synchronized(TailnetFunctions) {
+            if (snapshot["state"] in setOf("running", "starting", "error")) recover("restart")
             BridgeResponse.success(snapshot)
         }
     }

@@ -1,7 +1,7 @@
 {
     "name": "firstlightui/tailnet",
     "description": "An in-app Tailscale node for NativePHP Mobile.",
-    "version": "1.0.0-beta3",
+    "version": "1.0.0-beta4",
     "namespace": "FirstlightTailnet",
     "platforms": [
         "android",
@@ -13,6 +13,12 @@
             "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.Start",
             "ios": "TailnetFunctions.Start",
             "description": "Resumes the node or joins interactively or with authKey. Returns at once; TailnetStateChanged reports progress."
+        },
+        {
+            "name": "Tailnet.Restart",
+            "android": "dev.firstlightui.plugins.tailnet.TailnetFunctions.Restart",
+            "ios": "TailnetFunctions.Restart",
+            "description": "Rebuilds the active node using its saved identity and host name."
         },
         {
             "name": "Tailnet.Status",
@@ -48,7 +54,7 @@
             "swift_packages": [
                 {
                     "url": "https://github.com/firstlightui/tailnet",
-                    "version": "1.0.0-beta3",
+                    "version": "1.0.0-beta4",
                     "products": [
                         "TailscaleKit"
                     ]

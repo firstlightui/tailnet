@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -70,6 +72,51 @@ func TestRunningAndSignOut(t *testing.T) {
 	m.signOut(dir)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) || !s.closed || !reflect.DeepEqual(m.status(), snapshot{"state": "stopped"}) {
 		t.Fatal("identity or session survived sign-out")
+	}
+}
+
+func TestForegroundChecksBackendAndSOCKSBeforeRestoringProxy(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var greeting [3]byte
+		if _, err := io.ReadFull(c, greeting[:]); err == nil && greeting == [3]byte{5, 1, 2} {
+			c.Write([]byte{5, 2})
+		}
+	}()
+	s := &fakeNode{endpoint: ln.Addr().String()}
+	var m manager
+	m.start(s, true)
+	defer m.close()
+	terminal(t, &m)
+	st := &ipnstate.Status{BackendState: "Running", TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")}}
+	s.status.Store(st)
+	m.recover("check")
+	if !reflect.DeepEqual(m.current, snapshot{"state": "starting"}) {
+		t.Fatal("stale proxy during probe")
+	}
+	if got := terminal(t, &m); got["ip4"] != "100.64.0.9" || s.closed {
+		t.Fatal("healthy listener replaced or stale addresses retained")
+	}
+	ln.Close()
+	if healthy(s) != nil {
+		t.Fatal("closed listener accepted")
+	}
+	s.status.Store(&ipnstate.Status{BackendState: "Stopped", TailscaleIPs: st.TailscaleIPs})
+	m.recover("check")
+	m.recover("restart")
+	m.signOut(t.TempDir())
+	m.recover("restart")
+	if !s.closed || m.status()["state"] != "stopped" {
+		t.Fatal("recovery survived sign-out")
 	}
 }
 
@@ -143,6 +190,8 @@ func TestSignOutDuringLoginAndKeyRetry(t *testing.T) {
 		s.status.Store(st)
 		m.start(s, true)
 		time.Sleep(2 * time.Second)
+		m.recover("check")
+		m.recover("restart")
 		if m.status()["state"] != "needs_login" {
 			t.Fatal("expected login")
 		}

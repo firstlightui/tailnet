@@ -14,6 +14,12 @@ class Tailnet
         return $this->call('Tailnet.Start', ['authKey' => $authKey, 'hostName' => $hostName]);
     }
 
+    /** Rebuild the active node with its saved identity, without replaying an enrolment key. */
+    public function restart(): array
+    {
+        return $this->call('Tailnet.Restart');
+    }
+
     /**
      * Only needs_login carries authUrl. During needs_machine_auth wait for
      * approval. Only running carries addresses and proxy credentials.

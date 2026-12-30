@@ -48,7 +48,14 @@ it('uses proxy DNS and reads fresh credentials for each request', function () {
     $node = new Tailnet;
 
     expect($node->proxyUrl())->toBe('socks5h://tsnet:a%2Fb%2B%40%3D@127.0.0.1:47123');
+    $bridge->respondTo('Tailnet.Restart', ['state' => 'starting']);
+    expect($node->restart())->toBe(['state' => 'starting']);
+    $bridge->assertCalled('Tailnet.Restart', fn ($params) => $params === []);
+    $bridge->respondTo('Tailnet.Status', ['state' => 'starting']);
+    expect($node->proxyUrl())->toBeNull();
     $bridge->respondTo('Tailnet.Status', ['proxyHost' => '::1', 'proxyCredential' => 'new'] + $running);
+    $event = new TailnetStateChanged(...$node->status());
+    expect($event->proxyHost)->toBe('::1')->and($event->proxyPort)->toBe(47123)->and($event->proxyCredential)->toBe('new');
     expect($node->proxyUrl())->toBe('socks5h://tsnet:new@[::1]:47123');
     $bridge->respondTo('Tailnet.Status', ['state' => 'stopped']);
     expect($node->proxyUrl())->toBeNull();

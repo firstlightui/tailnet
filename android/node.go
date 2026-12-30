@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/netip"
 	"os"
 	"regexp"
@@ -39,11 +41,13 @@ var loginURL = regexp.MustCompile(`^https://login\.tailscale\.com/a/[A-Za-z0-9_-
 
 // Kotlin serializes start/status/signOut. The monitor publishes immutable snapshots.
 type manager struct {
-	server   node
-	cancel   context.CancelFunc
-	result   chan snapshot
-	current  snapshot
-	progress atomic.Value
+	dir, host string
+	recovery  string
+	server    node
+	cancel    context.CancelFunc
+	result    chan snapshot
+	current   snapshot
+	progress  atomic.Value
 }
 
 func (m *manager) start(s node, interactive bool) {
@@ -113,9 +117,14 @@ func connect(ctx context.Context, s node) snapshot {
 		// Backend errors can contain credentials or login URLs.
 		return snapshot{"state": "error", "error": "Tailnet could not connect. Check the network and device authorization."}
 	}
+	return running(s, status, false)
+}
+
+func running(s node, status *ipnstate.Status, probe bool) snapshot {
 	addr, password, _, err := s.Loopback()
 	endpoint, parseErr := netip.ParseAddrPort(addr)
-	if err != nil || parseErr != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 || password == "" {
+	if err != nil || parseErr != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 || password == "" ||
+		(probe && !socksReady(addr)) {
 		return snapshot{"state": "error", "error": "Tailnet could not open its loopback proxy."}
 	}
 	var ip4, ip6 string
@@ -129,11 +138,74 @@ func connect(ctx context.Context, s node) snapshot {
 	return snapshot{"state": "running", "ip4": ip4, "ip6": ip6, "proxyHost": endpoint.Addr().String(), "proxyPort": endpoint.Port(), "proxyCredential": password}
 }
 
+// Probe only the app's listener, never an arbitrary peer or the loopback LocalAPI.
+func healthy(s node) snapshot {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	st, err := s.StatusWithoutPeers(ctx)
+	if err != nil || st == nil || st.BackendState != ipn.Running.String() || len(st.TailscaleIPs) == 0 {
+		return nil
+	}
+	next := running(s, st, true)
+	if next["state"] != "running" {
+		return nil
+	}
+	return next
+}
+
+func socksReady(addr string) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	c, err := (&net.Dialer{Deadline: deadline}).Dial("tcp", addr)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	if err := c.SetDeadline(deadline); err != nil {
+		return false
+	}
+	if _, err := c.Write([]byte{5, 1, 2}); err != nil {
+		return false
+	}
+	var reply [2]byte
+	_, err = io.ReadFull(c, reply[:])
+	return err == nil && reply == [2]byte{5, 2}
+}
+
+func (m *manager) join(key string) {
+	m.start(server{&tsnet.Server{Dir: m.dir, Hostname: m.host, AuthKey: key, UserLogf: logger.Discard, Logf: logger.Discard}}, key == "")
+}
+
+func (m *manager) recover(action string) {
+	if m.recovery == "check" && action == "restart" {
+		m.recovery = action // discard the pending probe, even if healthy
+		return
+	}
+	if m.current["state"] != "running" && !(action == "restart" && m.current["state"] == "error" && m.dir != "") {
+		return
+	}
+	m.current = snapshot{"state": "starting"}
+	m.progress.Store(m.current)
+	m.result = make(chan snapshot, 1)
+	m.recovery = action
+	if action == "restart" {
+		m.result <- nil
+	} else {
+		go func() { m.result <- healthy(m.server) }()
+	}
+}
+
 func (m *manager) status() snapshot {
 	select {
-	case m.current = <-m.result:
+	case result := <-m.result:
 		m.result = nil
 		m.progress.Store(snapshot(nil))
+		if result == nil || m.recovery == "restart" {
+			m.close()
+			m.join("")
+			return m.current
+		}
+		m.recovery = ""
+		m.current = result
 		if m.current["state"] == "error" {
 			m.close()
 		}
@@ -146,6 +218,7 @@ func (m *manager) status() snapshot {
 }
 
 func (m *manager) close() {
+	m.recovery = ""
 	if m.server != nil {
 		m.cancel()
 		if m.result != nil {
@@ -153,12 +226,14 @@ func (m *manager) close() {
 			m.progress.Store(snapshot(nil))
 		}
 		m.server.Close()
-		m.server, m.cancel, m.result = nil, nil, nil
+		m.server, m.cancel = nil, nil
 	}
+	m.result = nil
 }
 
 func (m *manager) signOut(dir string) snapshot {
 	m.close()
+	m.dir, m.host = "", ""
 	m.current = snapshot{"state": "stopped"}
 	if os.RemoveAll(dir) != nil {
 		m.current = snapshot{"state": "error", "error": "Tailnet could not delete its device identity."}
@@ -174,9 +249,12 @@ func request(action, dir, host, key string) snapshot {
 	defer calls.Unlock()
 	switch action {
 	case "start":
-		if app.server == nil {
-			app.start(server{&tsnet.Server{Dir: dir, Hostname: host, AuthKey: key, UserLogf: logger.Discard, Logf: logger.Discard}}, key == "")
+		if app.server == nil && app.result == nil {
+			app.dir, app.host = dir, host
+			app.join(key)
 		}
+	case "check", "restart":
+		app.recover(action)
 	case "stop":
 		return app.signOut(dir)
 	case "status":
